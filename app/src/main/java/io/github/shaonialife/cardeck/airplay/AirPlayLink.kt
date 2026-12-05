@@ -345,7 +345,7 @@ class AirPlayLink(
                 FLAGS_AIRPLAY_SENDER,
                 identity.pairingId.toByteArray(),
                 identity.privateKey,
-                (android.os.Build.MODEL ?: "CarDeck").toByteArray(),
+                SPOOF_MODEL.toByteArray(),
                 peerKnown,
                 setupCodeOverride?.toByteArray(),
             )
@@ -1257,7 +1257,7 @@ class AirPlayLink(
                     FLAGS_AIRPLAY_SENDER,
                     identity.pairingId.toByteArray(),
                     identity.privateKey,
-                    (android.os.Build.MODEL ?: "CarDeck").toByteArray(),
+                    SPOOF_MODEL.toByteArray(),
                     if (storedReceiverIdentity != null) 1 else 0,
                     null,
                 )
@@ -1765,6 +1765,11 @@ class AirPlayLink(
     )
 
     companion object {
+        /** SETUP 身份（iPhone 14 Pro / iOS 17.5.1 相当の固定値；Jeep Uconnect 5 対策）。 */
+        const val SPOOF_MODEL = "iPhone15,2"
+        const val SPOOF_OS_BUILD = "21F90"
+        const val SPOOF_OS_VERSION = "17.5.1"
+
         /** NTP 纪元偏移（1900→1970，秒）——墙钟锚计算（fw: NTPClockSetEpoch
          *  锚定域；与 timing.rs respond 的 NTP_EPOCH_OFFSET 同值）。 */
         const val NTP_EPOCH_OFFSET_SECS = 2_208_988_800L
@@ -2305,7 +2310,11 @@ class AirPlayLink(
             )
         }
         val mac = DeviceIdentity.cachedBluetoothMac() ?: "02:00:00:00:00:00"
-        val model = Build.MODEL?.takeIf { it.isNotBlank() } ?: "iPhone"
+        // Jeep Uconnect 5（Harman AirTunes/365.10.3）実車ログ 2026-12-05：
+        // model=motorola edge 50 pro / osName=iOS / osBuildVersion=Android ビルド番号
+        // という矛盾した SETUP 本文が 400 Bad Request で拒否された（Audi MIB3 は許容）。
+        // iPhone 実機相当の固定値を送る（model / osBuildVersion / osVersion）。
+        val model = SPOOF_MODEL
         val name = context?.let { DeviceIdentity.deviceName(it) } ?: model
         NativeBridge.nativeAirplaySetIdentityEx(
             handle,
@@ -2313,10 +2322,10 @@ class AirPlayLink(
             mac.toByteArray(),
             model.toByteArray(),
             name.toByteArray(),
-            (Build.DISPLAY ?: "").toByteArray(),
+            SPOOF_OS_BUILD.toByteArray(),
             bootUuid.toByteArray(),
             "iOS".toByteArray(),
-            (Build.VERSION.RELEASE ?: "").toByteArray(),
+            SPOOF_OS_VERSION.toByteArray(),
         )
         val stored = storedReceiverIdentity ?: loadReceiverIdentity().also { storedReceiverIdentity = it }
         stored?.publicKey?.takeIf { it.size == 32 }?.let {

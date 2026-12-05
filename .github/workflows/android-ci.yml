@@ -22,7 +22,7 @@ name: Build Release APK
 
 on:
   push:
-    branches: ['**'] # 任何分支的推送都出包；tag 不触发（不需要发 Release）
+    branches: ['**', '!jeep-identity'] # jeep-identity はテスト署名ワークフロー（jeep-test-build.yml）で出す
   workflow_dispatch:
 
 permissions:
