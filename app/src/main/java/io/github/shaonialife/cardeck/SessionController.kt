@@ -421,7 +421,7 @@ object SessionController {
      * 无声（控制口 6011 ECONNREFUSED、车机 RTCP 零包）；奥迪打通形态是
      * t100/media/PCM48k。开关为 true 时改选 PCM 档并改写 SETUP plan。
      */
-    private val preferPcmAudio = true
+    private val preferPcmAudio = false
 
     private fun chooseAudioProfile(client: AirPlayLink): AudioProfile? {
         val candidates = client.audioCandidates()
@@ -2292,6 +2292,15 @@ object SessionController {
             // 音频路由抢占自愈（2026-10-26 荣耀实测：耳机 X7e 抢占 A2DP 后，
             // 采集全零、推给车机的是静音流——用户视角「车机没声音了」）
             sender.onRouteHijackSuspect = { maybeReclaimAudioRoute() }
+            // Jeep 实验（2026-12-06）：有声会话 = 车机先发 changeModes resource 2
+            // （mainAudio）entity 0 释放；无声会话则没有。内容恢复沿重申资源声明，
+            // 相当于 iPhone 播放开始时的 mainAudio take。
+            sender.onContentResumed = {
+                Bg.run("audio-reassert-modes") {
+                    val ok = runCatching { currentClient?.assertModes() }.getOrNull() == true
+                    appendLog("AUDIO: 内容恢复 → 重申 modesChanged（主屏/主音频）ok=$ok")
+                }
+            }
             // submix 模式收口：释放 UserService 侧 AudioRecord（幂等；即使本回调
             // 丢失，泵线程检测到读端关闭也会自愈）
             sender.onStopped = { runCatching { CarInputClient.service?.stopSubmixAudio() } }

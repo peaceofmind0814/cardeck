@@ -382,6 +382,12 @@ class AudioSender(
     var onStopped: (() -> Unit)? = null
 
     /**
+     * 内容恢复沿回调（Jeep Uconnect 5 实验 2026-12-06）：静音暂停态 → 首个非零帧。
+     * 宿主借此重申 mainAudio 资源（车机曾把主音频收回时，重申即切回 CarPlay 声源）。
+     */
+    var onContentResumed: (() -> Unit)? = null
+
+    /**
      * 静音手机媒体输出：音频通道激活后声音只从车机出（真 CarPlay 行为）。
      * 依据（实测 2026-10-10）：播放捕获取自 REMOTE_SUBMIX（音量应用点之前），
      * 手机流音量静音**不影响捕获数据**——手机不响、车机照常出声。
@@ -823,6 +829,7 @@ class AudioSender(
                         // → 翻转暂停态（pacer 降速径自动恢复正常节拍,ts 贴回）
                         inSilentPause = false
                         log("AUDIO: 内容恢复——退出暂停限流（ts 贴回实时）")
+                        runCatching { onContentResumed?.invoke() }
                     }
                 } else {
                     silentRunFrames++
