@@ -417,6 +417,58 @@ object SessionController {
     }
 
     /**
+     * Jeep Uconnect 5 音频实验（2026-12-06）：Rust D7 首选 t102/AAC-LC 在 Jeep 上
+     * 无声（控制口 6011 ECONNREFUSED、车机 RTCP 零包）；奥迪打通形态是
+     * t100/media/PCM48k。开关为 true 时改选 PCM 档并改写 SETUP plan。
+     */
+    private val preferPcmAudio = true
+
+    private fun chooseAudioProfile(client: AirPlayLink): AudioProfile? {
+        val candidates = client.audioCandidates()
+        if (!preferPcmAudio) return candidates.firstOrNull()
+        val pcm =
+            candidates.firstOrNull {
+                it.codec == io.github.shaonialife.cardeck.audio.AudioCodec.PCM &&
+                    it.audioType.equals("media", ignoreCase = true)
+            }
+        if (pcm != null) appendLog("AUDIO: Jeep 实验——改选 PCM 档 ${pcm.label}（原首选 ${candidates.firstOrNull()?.label}）")
+        return pcm ?: candidates.firstOrNull()
+    }
+
+    /** 把 Rust plan 里的音频项改写成 [profile]（仅 preferPcmAudio 且 profile 为 PCM 时）。 */
+    private fun rewriteAudioPlan(
+        planJson: String?,
+        profile: AudioProfile?,
+    ): String? {
+        if (planJson == null) return null
+        appendLog("AUDIO: SETUP plan 原文=${planJson.take(600)}")
+        if (!preferPcmAudio || profile == null || profile.codec != io.github.shaonialife.cardeck.audio.AudioCodec.PCM) return planJson
+        return runCatching {
+            val arr = org.json.JSONArray(planJson)
+            var changed = false
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val t = o.optInt("streamType")
+                if (t != 100 && t != 102) continue
+                o.put("streamType", profile.streamType)
+                o.put("audioType", profile.audioType)
+                if (o.has("audioFormat")) o.put("audioFormat", profile.formatBit)
+                if (o.has("formatBit")) o.put("formatBit", profile.formatBit)
+                if (o.has("audioLatencyMs")) o.put("audioLatencyMs", profile.latencyMs)
+                if (o.has("latencyMs")) o.put("latencyMs", profile.latencyMs)
+                if (!o.has("audioFormat") && !o.has("formatBit")) o.put("audioFormat", profile.formatBit)
+                if (!o.has("audioLatencyMs") && !o.has("latencyMs")) o.put("audioLatencyMs", profile.latencyMs)
+                changed = true
+            }
+            if (changed) appendLog("AUDIO: SETUP plan 改写（PCM）=${arr.toString().take(600)}")
+            arr.toString()
+        }.getOrElse {
+            appendLog("AUDIO: SETUP plan 改写失败 - ${it.message}——按原 plan")
+            planJson
+        }
+    }
+
+    /**
      * 车机桌面「OEM 图标」块点击（用户令 2026-11-04）：**退出序列（FSM
      * 条件化，2026-11-21 五轮值定谳）**——requestUI 恒发；modesChanged
      * screen→Car [2,2]+[2,1] **仅当屏已归 iPhone**（client.screenOwnedByIos
@@ -1132,9 +1184,9 @@ object SessionController {
         }
         if (audioSender?.isRunning == true) return
         appendLog("MODE: 会话进行中，动态补启音频通道…")
-        val profile = client.audioCandidates().firstOrNull()
+        val profile = chooseAudioProfile(client)
         val audioControlPort = client.ensureAudioControlSocket()
-        val planJson = client.endpointAudioPlanJsonFromInfo(controlPort = audioControlPort)
+        val planJson = rewriteAudioPlan(client.endpointAudioPlanJsonFromInfo(controlPort = audioControlPort), profile)
         if (profile == null || planJson == null) {
             appendLog("AUDIO: 动态音频 plan 不可用——跳过（不再走旧 SETUP 编排）")
             return
@@ -2912,7 +2964,7 @@ object SessionController {
                         appendLog(
                             "TUNNEL: 接收端 enabledFeatures=${setup.enabledFeatures}",
                         )
-                        val audioProfile = if (audioEnabledForSession) client.audioCandidates().firstOrNull() else null
+                        val audioProfile = if (audioEnabledForSession) chooseAudioProfile(client) else null
                         // 本端音频 RTCP 控制口（fw: SETUP caller dict controlPort——
                         // 接收端 → RTCPPortRemote，0xD6 重传请求/CPROBE 发往此口；
                         // 2026-11-13 深挖二轮出土）。SETUP 前 bind + 接收线程。
@@ -2926,8 +2978,10 @@ object SessionController {
                         // 130 → 屏 110 → 音频；DiPlay/xcertplay 接收端支持 130。
                         // 车机拒隧道（200 无 dataPort）时事件通道 fallback 自动保持。
                         val planJson =
-                            client.endpointPlanJsonFromInfo(withTunnel = true, controlPort = audioControlPort)
-                                ?: client.setupPlanJson(setup.displayUuid, audioProfile)
+                            rewriteAudioPlan(
+                                client.endpointPlanJsonFromInfo(withTunnel = true, controlPort = audioControlPort),
+                                audioProfile,
+                            ) ?: client.setupPlanJson(setup.displayUuid, audioProfile)
                         val plan = client.runFirmwareSetupPlan(planJson)
                         val screen = plan?.streams?.get(110)?.let { client.screenStreamInfoFromEvent(it) }
                         var preAudio: Pair<AudioProfile, AirPlayLink.AudioStreamInfo>? = null
