@@ -2860,8 +2860,10 @@ object SessionController {
                                                 }.take(600),
                                     )
                                     oemReturn()
-                                    val forced = videoSender?.requestKeyFrame() == true
-                                    appendLog("EVENT: requestUI → 强制 I 帧 ${if (forced) "已请求" else "编码器未就绪"}")
+                                    // 0.1.31.4：强制 I 帧不够（车机仍黑屏）→ 屏流重启
+                                    // （数据口 TCP 重连 + VideoConfig 重发 + 从 IDR 起推）
+                                    val restarted = videoSender?.requestStreamRestart() == true
+                                    appendLog("EVENT: requestUI → 屏流重启 ${if (restarted) "已请求" else "不可用（推流未运行）"}")
                                 }
 
                                 "forceKeyFrame" -> {

@@ -60,6 +60,17 @@ class VideoSender(
     private val running = AtomicBoolean(false)
     private var configSent = false
 
+    /** 首次 codec-config（Annex-B SPS/PPS）缓存——屏流重启时重发 VideoConfig 用。 */
+    @Volatile
+    private var cachedCsd: ByteArray? = null
+
+    /** 屏流重启请求（Jeep Uconnect 5 诊断 2026-12-06：返回 CarPlay 后黑屏）。 */
+    @Volatile
+    private var restartRequested = false
+
+    /** 重启后丢弃非关键帧，直到下一帧 I 帧（新解码器需从 IDR 起）。 */
+    private var dropUntilKeyFrame = false
+
     /** 上一次屏幕流 keepAlive 的时刻（uptimeMillis；0 = 尚未发过）。 */
     private var lastKeepAliveAt = 0L
 
@@ -208,14 +219,53 @@ class VideoSender(
         }
     }
 
+    /**
+     * 请求「屏流重启」：关闭数据口 TCP → 重连同一 dataPort → 重发 VideoConfig →
+     * 强制 I 帧并丢弃其前的 P 帧。零重协商（真机形态：返回路径「缓存 dataPort
+     * 裸 TCP 重连」）。Jeep Uconnect 5 诊断（2026-12-06）：车机切回 CarPlay 后
+     * 虽收帧但黑屏，疑其解码管线随新连接重建。实际动作在 drain 线程执行。
+     */
+    fun requestStreamRestart(): Boolean {
+        if (!running.get()) return false
+        if (cachedCsd == null) {
+            log("VIDEO: 屏流重启被跳过——尚无 csd 缓存")
+            return false
+        }
+        restartRequested = true
+        return true
+    }
+
+    /** 在 drain 线程执行屏流重启；返回新的输出流（失败返回 null，推流终止）。 */
+    private fun performStreamRestart(): java.io.OutputStream? {
+        restartRequested = false
+        val csd = cachedCsd ?: return socket?.getOutputStream()
+        log("VIDEO: 屏流重启——关闭数据口并重连 $host:$dataPort")
+        runCatching { socket?.close() }
+        socket = null
+        configSent = false
+        if (!openDataPort()) {
+            log("VIDEO: 屏流重启失败——数据口重连不成功")
+            return null
+        }
+        val output = socket?.getOutputStream() ?: return null
+        sendVideoConfig(csd, output)
+        dropUntilKeyFrame = true
+        requestKeyFrame()
+        log("VIDEO: 屏流重启完成——VideoConfig 已重发，等待 I 帧")
+        return output
+    }
+
     // ---- 编码输出 → 协议封装发送 ----
 
     private fun drainEncoder() {
         val codec = encoder ?: return
-        val output = socket?.getOutputStream() ?: return
+        var output = socket?.getOutputStream() ?: return
         val bufferInfo = MediaCodec.BufferInfo()
         try {
             while (running.get()) {
+                if (restartRequested) {
+                    output = performStreamRestart() ?: break
+                }
                 val index =
                     try {
                         codec.dequeueOutputBuffer(bufferInfo, 10_000)
@@ -239,9 +289,19 @@ class VideoSender(
                     index >= 0 -> {
                         val buffer = codec.getOutputBuffer(index) ?: continue
                         val flags = bufferInfo.flags
+                        val isKeyFrame = flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                         if (flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
-                            sendVideoConfig(buffer, bufferInfo.size, output)
+                            val annexB = ByteArray(bufferInfo.size)
+                            buffer.get(annexB)
+                            cachedCsd = annexB
+                            sendVideoConfig(annexB, output)
+                        } else if (dropUntilKeyFrame && !isKeyFrame) {
+                            // 重启后等 IDR：P 帧对新解码器无意义
                         } else if (bufferInfo.size > 0) {
+                            if (dropUntilKeyFrame) {
+                                dropUntilKeyFrame = false
+                                log("VIDEO: 屏流重启后首帧 I 帧已到——恢复推流")
+                            }
                             sendVideoFrame(
                                 buffer,
                                 bufferInfo.size,
@@ -308,12 +368,9 @@ class VideoSender(
     }
 
     private fun sendVideoConfig(
-        buffer: java.nio.ByteBuffer,
-        size: Int,
+        annexB: ByteArray,
         output: java.io.OutputStream,
     ) {
-        val annexB = ByteArray(size)
-        buffer.get(annexB)
         // csd → avcC（SPS 补丁 + ISO 14496-15 封装）在 Rust
         // fw::media_format::build_avcc；null = 缺 SPS/PPS
         val body = NativeBridge.nativeMediaAvcC(annexB)
