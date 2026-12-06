@@ -2087,6 +2087,9 @@ class AirPlayLink(
                                     // 车机 changeModes：状态镜像 + 归还窗口回调
                                     // （200+status+params 应答已由 Rust 自动排入出站；
                                     // 语义布尔由 Rust 下沉直给——R2 壳层定形）
+                                    // Jeep Uconnect 5 诊断（2026-12-06）：返回 CarPlay 黑屏——
+                                    // 打印事件 JSON 原文，确认车机是否 take/borrow 了屏幕
+                                    log("AIRPLAY: changeModes 原文=" + ev.toString().take(800))
                                     val restored =
                                         onCarModesEvent(
                                             ev.optBoolean("phoneCall"),

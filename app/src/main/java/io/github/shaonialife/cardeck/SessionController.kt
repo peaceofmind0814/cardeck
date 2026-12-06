@@ -2845,7 +2845,23 @@ object SessionController {
                                     // 同一命令）→ modes screen→iOS [1,1]（起步
                                     // 重申）+ 屏流恢复（挂起中才需要）
                                     appendLog("EVENT: 车机 Request UI 入站 → modes screen→iOS [1,1] + 屏流恢复")
+                                    // Jeep Uconnect 5 诊断（2026-12-06）：返回 CarPlay 后车机黑屏——
+                                    // 打印 requestUI 参数原文，并立即补一帧 I 帧（车机可能已重建解码器）
+                                    appendLog(
+                                        "EVENT: requestUI 参数=" +
+                                            command.entries
+                                                .filter { it.key?.toString() != "type" }
+                                                .joinToString(" ") { (key, value) ->
+                                                    "$key=" +
+                                                        when (value) {
+                                                            is ByteArray -> value.joinToString("") { "%02x".format(it) }
+                                                            else -> value.toString().take(240)
+                                                        }
+                                                }.take(600),
+                                    )
                                     oemReturn()
+                                    val forced = videoSender?.requestKeyFrame() == true
+                                    appendLog("EVENT: requestUI → 强制 I 帧 ${if (forced) "已请求" else "编码器未就绪"}")
                                 }
 
                                 "forceKeyFrame" -> {
