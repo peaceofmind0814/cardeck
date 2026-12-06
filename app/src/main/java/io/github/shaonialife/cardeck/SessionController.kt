@@ -469,6 +469,32 @@ object SessionController {
     }
 
     /**
+     * Jeep Uconnect 5 返回路径（2026-12-06）：主动拆视频流 → onEnded 保留分支收口
+     * 音频/控制通道 → 车机重新 ctrl 邀请 → 复用保留虚拟屏。非保留分支（偏好关/
+     * 抑制旗标残留）时音频与控制通道会被留着，车机误以为会话仍在而不再邀请
+     * （14:57 日志：画面黑、feedback 照跑、无第 2 次邀请）——此处兜底收口。
+     */
+    private fun reconnectSessionForScreenReturn() {
+        appendLog("OEM: Jeep 返回路径——整会话重建（拆视频流，等车机重新邀请）")
+        suppressRetentionOnce.set(false)
+        val vs = videoSender
+        Bg.run("screen-return-rebuild") {
+            runCatching { vs?.stop() }
+            Thread.sleep(400)
+            val client = currentClient
+            val audio = audioSender
+            if (client != null || audio != null) {
+                runCatching { audio?.stop() }
+                audioSender = null
+                client?.cancelled = true
+                runCatching { client?.close() }
+                currentClient = null
+                appendLog("SESSION: 返回路径兜底收口音频/控制通道（非保留分支）——等待车机重新邀请")
+            }
+        }
+    }
+
+    /**
      * 车机桌面「OEM 图标」块点击（用户令 2026-11-04）：**退出序列（FSM
      * 条件化，2026-11-21 五轮值定谳）**——requestUI 恒发；modesChanged
      * screen→Car [2,2]+[2,1] **仅当屏已归 iPhone**（client.screenOwnedByIos
@@ -2921,10 +2947,16 @@ object SessionController {
                                                 }.take(600),
                                     )
                                     oemReturn()
-                                    // 0.1.31.4：强制 I 帧不够（车机仍黑屏）→ 屏流重启
-                                    // （数据口 TCP 重连 + VideoConfig 重发 + 从 IDR 起推）
-                                    val restarted = videoSender?.requestStreamRestart() == true
-                                    appendLog("EVENT: requestUI → 屏流重启 ${if (restarted) "已请求" else "不可用（推流未运行）"}")
+                                    // 0.1.31.4/0.1.31.7（Jeep）：车机收走画面后，数据口重连被拒
+                                    // （ECONNREFUSED）、原连接上的帧也不再显示——唯一可行的
+                                    // 恢复是整会话重建（拆链 → 车机 ~0.3s 内重新邀请 → 复用
+                                    // 保留虚拟屏）。仅在车机确实收走过屏（entity 0）时触发。
+                                    if (client.screenReleasedByCar && videoSender?.isRunning == true) {
+                                        client.screenReleasedByCar = false
+                                        reconnectSessionForScreenReturn()
+                                    } else {
+                                        appendLog("EVENT: requestUI → 无需重建（屏未被收走或推流未运行）")
+                                    }
                                 }
 
                                 "forceKeyFrame" -> {

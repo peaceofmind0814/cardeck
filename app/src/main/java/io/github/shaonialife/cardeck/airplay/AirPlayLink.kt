@@ -935,6 +935,14 @@ class AirPlayLink(
     var onModesRestored: (() -> Unit)? = null
 
     /**
+     * Jeep Uconnect 5（2026-12-06）：车机切走 CarPlay 画面时发 changeModes
+     * resources[{resourceID:1, entity:0}]（屏归无主），随后 requestUI 要画面。
+     * 此标记 = 「车机曾把屏收走」，requestUI 处理据此决定是否整会话重建。
+     */
+    @Volatile
+    var screenReleasedByCar: Boolean = false
+
+    /**
      * changeModes 事件状态更新（R2 起语义布尔由 Rust 事件 JSON 直给）。
      * 返回 true = 车机归还了资源（从占用 → 空闲）：这是切屏窗口，宿主应在
      * ~80ms 后补发 modesChanged。
@@ -2090,6 +2098,16 @@ class AirPlayLink(
                                     // Jeep Uconnect 5 诊断（2026-12-06）：返回 CarPlay 黑屏——
                                     // 打印事件 JSON 原文，确认车机是否 take/borrow 了屏幕
                                     log("AIRPLAY: changeModes 原文=" + ev.toString().take(800))
+                                    runCatching {
+                                        val res = ev.optJSONObject("params")?.optJSONArray("resources")
+                                        for (ri in 0 until (res?.length() ?: 0)) {
+                                            val r = res!!.optJSONObject(ri) ?: continue
+                                            if (r.optInt("resourceID") == 1 && r.optInt("entity", -1) == 0) {
+                                                screenReleasedByCar = true
+                                                log("AIRPLAY: 车机已把主屏收走（resource 1 entity 0）——下次 requestUI 走整会话重建")
+                                            }
+                                        }
+                                    }
                                     val restored =
                                         onCarModesEvent(
                                             ev.optBoolean("phoneCall"),
